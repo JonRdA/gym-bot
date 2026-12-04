@@ -9,15 +9,14 @@ matplotlib.use("Agg")
 
 from gym_bot.config.models import ExerciseConfig, UserConfig
 from gym_bot.reporting.exercise_reports import (
-    _NO_REST_COLOR,
+    _MISSING_COLOR,
     ExerciseReportingService,
-    _MAX_BUBBLE_AREA,
-    _MIN_BUBBLE_AREA,
     _bar_width,
-    _bubble_area,
+    _climb_key,
+    _collect_runs,
     _format_pace,
     _per_session,
-    _rest_color,
+    _rest_key,
 )
 
 
@@ -136,11 +135,17 @@ def test_per_session_keeps_rest_aligned_with_kept_sessions():
     assert series.rests == [120, None]
 
 
-def test_rest_color_clamps_to_scale_ends_and_greys_missing():
-    assert _rest_color(None) == _NO_REST_COLOR
-    assert _rest_color(30) == _rest_color(60)
-    assert _rest_color(600) == _rest_color(300)
-    assert _rest_color(60) != _rest_color(300)
+def test_rest_key_clamps_to_scale_ends_and_greys_missing():
+    colors = _rest_key([None, 30, 60, 300, 600]).colors()
+
+    assert colors[0] == _MISSING_COLOR
+    assert colors[1] == colors[2]
+    assert colors[3] == colors[4]
+    assert colors[2] != colors[3]
+
+
+def test_rest_key_absent_when_no_rest_logged():
+    assert _rest_key([None, None]) is None
 
 
 def test_bar_width_follows_tightest_session_gap():
@@ -168,58 +173,62 @@ def test_bar_report_renders_mixed_rest_and_missing():
     _assert_chart_and_text(result)
 
 
-def test_run_report_derives_pace_distance_and_climb():
-    sessions = _sessions(
+def _run_sessions() -> list[dict]:
+    return _sessions(
         [
             [{"time_min": 30, "distance": 5000.0, "elevation": 50}],  # 6:00 /km
-            [{"time_min": 55, "distance": 10000.0, "elevation": 120}],  # 5:30 /km
+            [{"time_min": 33, "distance": 6000.0, "elevation": 120}],  # 5:30 /km
             [{"time_min": 25, "distance": 4000.0, "elevation": 20}],  # 6:15 /km
         ]
     )
 
-    result = _svc()._report_run(sessions, "run")
+
+def test_run_distance_report_shows_longest_run_only():
+    result = _svc()._report_run_distance(_run_sessions(), "run")
 
     _assert_chart_and_text(result)
-    assert "Runs: *3* (19.0 km total)" in result["text"]
-    assert "Best pace: *5:30 /km* (10.0 km)" in result["text"]
-    assert "Longest run: *10.0 km*" in result["text"]
-    assert "Last run: *4.0 km at 6:15 /km*, 20 m climb" in result["text"]
+    assert result["text"] == "*Run: Distance*\n\nLongest run: *6.0 km*"
 
 
-def test_run_report_sums_split_sets_into_one_run():
+def test_run_pace_report_shows_best_pace_only():
+    result = _svc()._report_run_pace(_run_sessions(), "run")
+
+    _assert_chart_and_text(result)
+    assert result["text"] == "*Run: Pace*\n\nBest pace: *5:30 /km*"
+
+
+def test_collect_runs_sums_split_sets_into_one_run():
     sessions = _sessions(
         [[{"time_min": 12, "distance": 2000.0, "elevation": 10}, {"time_min": 18, "distance": 3000.0, "elevation": 15}]]
     )
 
-    result = _svc()._report_run(sessions, "run")
+    [run] = _collect_runs(sessions)
 
-    _assert_chart_and_text(result)
-    assert "Runs: *1* (5.0 km total)" in result["text"]
-    assert "Best pace: *6:00 /km*" in result["text"]
-
-
-def test_run_report_renders_without_elevation():
-    sessions = _sessions([[{"time_min": 30, "distance": 5000.0}], [{"time_min": 28, "distance": 5000.0}]])
-
-    result = _svc()._report_run(sessions, "run")
-
-    _assert_chart_and_text(result)
+    assert (run.minutes, run.km, run.climb_m) == (30, 5.0, 25)
+    assert run.pace == 6.0
 
 
-def test_run_report_skips_sessions_without_distance_or_time():
+def test_collect_runs_skips_sessions_without_distance_or_time():
     sessions = _sessions([[{"time_min": 30, "distance": 0.0}], [{"time_min": 0, "distance": 5000.0}]])
 
-    result = _svc()._report_run(sessions, "run")
-
-    assert "No run data" in result["text"]
-    assert "chart" not in result
+    assert _collect_runs(sessions) == []
 
 
-def test_bubble_area_stretches_period_range():
-    assert _bubble_area(4.0, 4.0, 6.0) == _MIN_BUBBLE_AREA
-    assert _bubble_area(6.0, 4.0, 6.0) == _MAX_BUBBLE_AREA
-    assert _bubble_area(5.0, 4.0, 6.0) == (_MIN_BUBBLE_AREA + _MAX_BUBBLE_AREA) / 2
-    assert _bubble_area(5.0, 5.0, 5.0) == (_MIN_BUBBLE_AREA + _MAX_BUBBLE_AREA) / 2
+@pytest.mark.parametrize("report", ["_report_run_distance", "_report_run_pace"])
+def test_run_reports_render_single_run_without_elevation(report):
+    sessions = _sessions([[{"time_min": 30, "distance": 5000.0}]])
+
+    result = getattr(_svc(), report)(sessions, "run")
+
+    _assert_chart_and_text(result)
+
+
+def test_climb_key_scale_has_floor_and_is_absent_when_flat():
+    flat = _collect_runs(_sessions([[{"time_min": 30, "distance": 5000.0}]]))
+    gentle = _collect_runs(_sessions([[{"time_min": 30, "distance": 5000.0, "elevation": 10}]]))
+
+    assert _climb_key(flat) is None
+    assert _climb_key(gentle).norm.vmax == 15
 
 
 @pytest.mark.parametrize("pace, expected", [(6.0, "6:00"), (5.5, "5:30"), (4.999, "5:00"), (5 + 59.6 / 60, "6:00")])
@@ -245,7 +254,7 @@ def test_format_pace(pace, expected):
         ),
         (
             ExerciseConfig(metrics=["time_min", "distance", "elevation"]),
-            {("run", "Run")},
+            {("run_distance", "Distance"), ("run_pace", "Pace")},
         ),
     ],
 )

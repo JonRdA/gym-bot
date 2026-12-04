@@ -8,15 +8,16 @@ import matplotlib.dates as mdates
 import matplotlib.pyplot as plt
 from matplotlib.axes import Axes
 from matplotlib.cm import ScalarMappable
-from matplotlib.colors import LinearSegmentedColormap, Normalize
-from matplotlib.patches import Patch
+from matplotlib.colors import Colormap, LinearSegmentedColormap, Normalize
 from matplotlib.figure import Figure
-from matplotlib.ticker import FuncFormatter, MultipleLocator
+from matplotlib.patches import Patch
+from matplotlib.ticker import FuncFormatter
 
 from gym_bot.config.service import UserConfigService
 from gym_bot.db.repositories import TrainingRepository
 
 logger = logging.getLogger(__name__)
+
 
 @dataclass(frozen=True)
 class ReportRule:
@@ -44,7 +45,7 @@ REPORT_REGISTRY: tuple[ReportRule, ...] = (
     ),
     ReportRule(
         requires=frozenset({"time_min", "distance"}),
-        reports=(("run", "Run"),),
+        reports=(("run_distance", "Distance"), ("run_pace", "Pace")),
     ),
 )
 
@@ -110,7 +111,8 @@ class ExerciseReportingService:
             "max_weight": self._report_max_weight,
             "total_time": self._report_total_time,
             "max_time": self._report_max_time,
-            "run": self._report_run,
+            "run_distance": self._report_run_distance,
+            "run_pace": self._report_run_pace,
         }
 
         generator = generators.get(report_type)
@@ -160,7 +162,7 @@ class ExerciseReportingService:
             f"Max reps in a day: *{max(series.values):,.0f}*\n"
             f"Last session: *{series.values[-1]:,.0f}*"
         )
-        return {"text": text, "chart": _bar_chart(series, title, "Total Reps")}
+        return {"text": text, "chart": _session_bar_chart(series, title, "Total Reps")}
 
     def _report_total_volume(self, sessions: list[dict], exercise_name: str) -> dict:
         series = _per_session(
@@ -175,7 +177,7 @@ class ExerciseReportingService:
             f"*{len(series.values)} sessions*\n"
             f"Max volume in a day: *{max(series.values):,.0f} reps x kg*"
         )
-        return {"text": text, "chart": _bar_chart(series, title, "Volume (reps x kg)")}
+        return {"text": text, "chart": _session_bar_chart(series, title, "Volume (reps x kg)")}
 
     def _report_max_weight(self, sessions: list[dict], exercise_name: str) -> dict:
         series = _per_session(
@@ -190,7 +192,7 @@ class ExerciseReportingService:
             f"All-time max: *{max(series.values):,.1f} kg*\n"
             f"Last session: *{series.values[-1]:,.1f} kg*"
         )
-        return {"text": text, "chart": _bar_chart(series, title, "Max Weight (kg)")}
+        return {"text": text, "chart": _session_bar_chart(series, title, "Max Weight (kg)")}
 
     def _report_total_time(self, sessions: list[dict], exercise_name: str) -> dict:
         series = _per_session(sessions, lambda sets: sum(m.get("time", 0) for m in sets))
@@ -203,7 +205,7 @@ class ExerciseReportingService:
             f"Max total in a day: *{max(series.values)}s*\n"
             f"Last session: *{series.values[-1]}s*"
         )
-        return {"text": text, "chart": _bar_chart(series, title, "Total Time (s)")}
+        return {"text": text, "chart": _session_bar_chart(series, title, "Total Time (s)")}
 
     def _report_max_time(self, sessions: list[dict], exercise_name: str) -> dict:
         series = _per_session(
@@ -218,27 +220,32 @@ class ExerciseReportingService:
             f"All-time max: *{max(series.values)}s*\n"
             f"Last session: *{series.values[-1]}s*"
         )
-        return {"text": text, "chart": _bar_chart(series, title, "Max Hold (s)")}
+        return {"text": text, "chart": _session_bar_chart(series, title, "Max Hold (s)")}
 
-    def _report_run(self, sessions: list[dict], exercise_name: str) -> dict:
+    def _report_run_distance(self, sessions: list[dict], exercise_name: str) -> dict:
         runs = _collect_runs(sessions)
         if not runs:
             return {"text": f"No run data found for {exercise_name}."}
 
-        best = min(runs, key=lambda r: r.pace)
-        longest = max(runs, key=lambda r: r.km)
-        last = runs[-1]
+        title = f"{_title(exercise_name)}: Distance"
+        text = f"*{title}*\n\nLongest run: *{max(r.km for r in runs):.1f} km*"
+        chart = _bar_chart(
+            [r.date for r in runs], [r.km for r in runs], title, "Distance (km)", _climb_key(runs)
+        )
+        return {"text": text, "chart": chart}
+
+    def _report_run_pace(self, sessions: list[dict], exercise_name: str) -> dict:
+        runs = _collect_runs(sessions)
+        if not runs:
+            return {"text": f"No run data found for {exercise_name}."}
 
         title = f"{_title(exercise_name)}: Pace"
-        text = (
-            f"*{title}*\n\n"
-            f"Runs: *{len(runs)}* ({sum(r.km for r in runs):,.1f} km total)\n"
-            f"Best pace: *{_format_pace(best.pace)} /km* ({best.km:.1f} km)\n"
-            f"Longest run: *{longest.km:.1f} km*\n"
-            f"Last run: *{last.km:.1f} km at {_format_pace(last.pace)} /km*, "
-            f"{last.climb_m:.0f} m climb"
+        text = f"*{title}*\n\nBest pace: *{_format_pace(min(r.pace for r in runs))} /km*"
+        chart = _bar_chart(
+            [r.date for r in runs], [r.pace for r in runs], title, "Pace (min/km)",
+            _climb_key(runs), y_format=_format_pace,
         )
-        return {"text": text, "chart": _pace_chart(runs, title)}
+        return {"text": text, "chart": chart}
 
 
 # --- Helpers ---
@@ -280,8 +287,7 @@ _BAR_COLOR = "#2f5d8a"
 _GRID_COLOR = "#e8e8e8"
 _AXIS_COLOR = "#888888"
 _TEXT_COLOR = "#2b2b2b"
-_LEGEND_MARKER_COLOR = "#b0b0b0"
-_NO_REST_COLOR = "#c8c8c8"
+_MISSING_COLOR = "#c8c8c8"
 _EFFORT_CMAP = LinearSegmentedColormap.from_list(
     "effort", ["#2e9e5b", "#c8b42a", "#e8743b", "#a3202a"]
 )  # easy (green) -> hard (red)
@@ -291,132 +297,105 @@ _REST_TICKS = [60, 120, 180, 240, 300]
 
 _MIN_DATE_PAD = timedelta(days=3)
 _MIN_BAR_WIDTH = 0.7
-_MIN_BUBBLE_AREA = 60
-_MAX_BUBBLE_AREA = 320
 
 
-def _bar_chart(series: _SessionSeries, title: str, ylabel: str) -> Optional[io.BytesIO]:
-    """Bars per session; colored by rest (short = red, long = green) when rest was logged."""
-    if not series.dates:
+@dataclass(frozen=True)
+class _ColorKey:
+    """Colors marks by a secondary value and draws the matching key under the chart."""
+
+    values: list[Optional[float]]
+    norm: Normalize
+    cmap: Colormap
+    label: str
+    missing_label: str = ""
+    ticks: Optional[list[float]] = None
+    tick_format: Optional[Callable[[float], str]] = None
+    extend: str = "neither"
+
+    def colors(self) -> list:
+        return [_MISSING_COLOR if v is None else self.cmap(self.norm(v)) for v in self.values]
+
+    def draw(self, fig: Figure, ax: Axes) -> None:
+        cbar = fig.colorbar(
+            ScalarMappable(norm=self.norm, cmap=self.cmap), ax=ax, location="bottom",
+            shrink=0.7, aspect=30, extend=self.extend, ticks=self.ticks,
+        )
+        cbar.set_label(self.label, fontsize=10, color=_TEXT_COLOR)
+        cbar.outline.set_visible(False)
+        cbar.ax.tick_params(colors=_AXIS_COLOR, labelsize=9, length=0)
+        if self.tick_format:
+            cbar.ax.xaxis.set_major_formatter(FuncFormatter(lambda v, _: self.tick_format(v)))
+
+        if None in self.values:
+            fig.legend(
+                handles=[Patch(color=_MISSING_COLOR, label=self.missing_label)],
+                loc="outside lower center",
+                frameon=False,
+                fontsize=10,
+                labelcolor=_TEXT_COLOR,
+            )
+
+
+def _rest_key(rests: list[Optional[int]]) -> Optional[_ColorKey]:
+    if all(r is None for r in rests):
         return None
-    has_rest = any(r is not None for r in series.rests)
+    return _ColorKey(
+        values=rests,
+        norm=_REST_NORM,
+        cmap=_EFFORT_CMAP.reversed(),
+        label="Rest (min)",
+        missing_label="No rest logged",
+        ticks=_REST_TICKS,
+        tick_format=lambda v: f"{v / 60:g}",
+        extend="both",
+    )
+
+
+def _climb_key(runs: list[_Run]) -> Optional[_ColorKey]:
+    climbs = [r.climb_per_km for r in runs]
+    if not any(climbs):
+        return None
+    return _ColorKey(
+        values=climbs,
+        norm=Normalize(vmin=0, vmax=max(_MIN_CLIMB_SCALE, max(climbs))),
+        cmap=_EFFORT_CMAP,
+        label="Climb (m/km)",
+    )
+
+
+def _session_bar_chart(series: _SessionSeries, title: str, ylabel: str) -> Optional[io.BytesIO]:
+    return _bar_chart(series.dates, series.values, title, ylabel, _rest_key(series.rests))
+
+
+def _bar_chart(
+    dates: list[datetime],
+    values: list[float],
+    title: str,
+    ylabel: str,
+    color_key: Optional[_ColorKey] = None,
+    y_format: Optional[Callable[[float], str]] = None,
+) -> Optional[io.BytesIO]:
+    if not dates:
+        return None
 
     def draw(fig: Figure, ax: Axes) -> None:
-        colors = [_rest_color(r) for r in series.rests] if has_rest else _BAR_COLOR
         ax.bar(
-            series.dates, series.values, width=_bar_width(series.dates),
-            color=colors, edgecolor="none", zorder=2,
+            dates, values, width=_bar_width(dates),
+            color=color_key.colors() if color_key else _BAR_COLOR,
+            edgecolor="none", zorder=2,
         )
-        if has_rest:
-            _add_rest_key(fig, ax, show_missing=None in series.rests)
+        if y_format:
+            ax.yaxis.set_major_formatter(FuncFormatter(lambda v, _: y_format(v)))
+        if color_key:
+            color_key.draw(fig, ax)
 
-    return _render_chart(series.dates, title, ylabel, draw)
+    return _render_chart(dates, title, ylabel, draw)
 
 
 def _bar_width(dates: list[datetime]) -> float:
     days = sorted({d.date() for d in dates})
     gaps = [(b - a).days for a, b in zip(days, days[1:])]
     return max(_MIN_BAR_WIDTH, 0.8 * min(gaps, default=0))
-
-
-def _rest_color(rest: Optional[int]):
-    if rest is None:
-        return _NO_REST_COLOR
-    return _EFFORT_CMAP.reversed()(_REST_NORM(rest))
-
-
-def _add_rest_key(fig: Figure, ax: Axes, show_missing: bool) -> None:
-    mappable = ScalarMappable(norm=_REST_NORM, cmap=_EFFORT_CMAP.reversed())
-    cbar = _add_colorbar(fig, ax, mappable, "Rest (min)", extend="both", ticks=_REST_TICKS)
-    cbar.ax.xaxis.set_major_formatter(FuncFormatter(lambda v, _: f"{v / 60:g}"))
-    if show_missing:
-        fig.legend(
-            handles=[Patch(color=_NO_REST_COLOR, label="No rest logged")],
-            loc="outside lower center",
-            frameon=False,
-            fontsize=10,
-            labelcolor=_TEXT_COLOR,
-        )
-
-
-def _pace_chart(runs: list[_Run], title: str) -> Optional[io.BytesIO]:
-    """Pace over time (faster is up); bubble area = distance, color = climb per km."""
-    dates = [r.date for r in runs]
-    paces = [r.pace for r in runs]
-    kms = [r.km for r in runs]
-    climbs = [r.climb_per_km for r in runs]
-    hilly = any(c > 0 for c in climbs)
-
-    def area(km: float) -> float:
-        return _bubble_area(km, min(kms), max(kms))
-
-    def draw(fig: Figure, ax: Axes) -> None:
-        color = (
-            {
-                "c": climbs,
-                "cmap": _EFFORT_CMAP,
-                "vmin": 0,
-                "vmax": max(_MIN_CLIMB_SCALE, max(climbs)),
-            }
-            if hilly
-            else {"color": _BAR_COLOR}
-        )
-        points = ax.scatter(
-            dates, paces, s=[area(km) for km in kms],
-            edgecolors="white", linewidths=1.5, zorder=3, **color,
-        )
-
-        ax.invert_yaxis()
-        ax.yaxis.set_major_locator(_pace_locator(max(paces) - min(paces)))
-        ax.yaxis.set_major_formatter(FuncFormatter(lambda v, _: _format_pace(v)))
-        ax.margins(y=0.15)
-
-        _add_distance_legend(fig, ax, kms, area)
-        if hilly:
-            _add_colorbar(fig, ax, points, "Climb (m/km)")
-
-    return _render_chart(dates, title, "Pace (min/km)", draw)
-
-
-def _bubble_area(km: float, shortest: float, longest: float) -> float:
-    """Stretch the period's distance range over the full bubble range so close distances stay distinguishable."""
-    if longest == shortest:
-        return (_MIN_BUBBLE_AREA + _MAX_BUBBLE_AREA) / 2
-    fraction = (km - shortest) / (longest - shortest)
-    return _MIN_BUBBLE_AREA + fraction * (_MAX_BUBBLE_AREA - _MIN_BUBBLE_AREA)
-
-
-def _add_distance_legend(
-    fig: Figure, ax: Axes, kms: list[float], area: Callable[[float], float]
-) -> None:
-    reference_kms = sorted({round(min(kms), 1), round(max(kms), 1)})
-    handles = [
-        ax.scatter([], [], s=area(km), color=_LEGEND_MARKER_COLOR, edgecolors="white", label=f"{km:g} km")
-        for km in reference_kms
-    ]
-    fig.legend(
-        handles=handles,
-        loc="outside lower center",
-        ncol=len(handles),
-        frameon=False,
-        fontsize=10,
-        labelcolor=_TEXT_COLOR,
-    )
-
-
-def _add_colorbar(fig: Figure, ax: Axes, mappable: ScalarMappable, label: str, **kwargs: Any):
-    cbar = fig.colorbar(mappable, ax=ax, location="bottom", shrink=0.7, aspect=30, **kwargs)
-    cbar.set_label(label, fontsize=10, color=_TEXT_COLOR)
-    cbar.outline.set_visible(False)
-    cbar.ax.tick_params(colors=_AXIS_COLOR, labelsize=9, length=0)
-    return cbar
-
-
-def _pace_locator(span_minutes: float) -> MultipleLocator:
-    for step_seconds in (5, 10, 15, 30, 60, 120):
-        if span_minutes * 60 / step_seconds <= 6:
-            return MultipleLocator(step_seconds / 60)
-    return MultipleLocator(5)
 
 
 def _render_chart(
