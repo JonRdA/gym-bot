@@ -8,6 +8,7 @@ import pytest
 matplotlib.use("Agg")
 
 from gym_bot.config.models import ExerciseConfig, UserConfig
+from gym_bot.domain.models import Exercise, ExerciseSet, Training, Workout
 from gym_bot.reporting.exercise_reports import (
     _MISSING_COLOR,
     ExerciseReportingService,
@@ -286,6 +287,47 @@ async def test_get_available_reports_ignores_track_rest():
     reports = await svc.get_available_reports(user_id=1, exercise_name="pullup")
 
     assert set(reports) == {("total_volume", "Total Volume"), ("max_weight", "Max Weight")}
+
+
+async def test_get_reportable_exercises_lists_logged_exercises_still_in_a_workout():
+    config = UserConfig(
+        user_id=1,
+        exercises={
+            "pullup": ExerciseConfig(metrics=["reps"]),
+            "dip": ExerciseConfig(metrics=["reps"]),
+            "backsquat": ExerciseConfig(metrics=["reps", "weight"]),
+            "run": ExerciseConfig(metrics=["time_min", "distance"]),
+        },
+        workouts={"upper": ["pullup", "dip"], "lower": ["backsquat"], "run": ["run"]},
+    )
+    one_set = [ExerciseSet(metrics={"reps": 5})]
+    training = Training(
+        user_id=1,
+        date=datetime(2026, 4, 1),
+        duration=60,
+        workouts=[
+            Workout(
+                name="upper",
+                completed=True,
+                exercises=[
+                    Exercise(name="pullup", sets=one_set),
+                    Exercise(name="dip", sets=[]),  # started but nothing logged
+                    Exercise(name="crowpose", sets=one_set),  # no longer in the workout
+                ],
+            ),
+            Workout(name="handstand", completed=True, exercises=[Exercise(name="backsquat", sets=one_set)]),
+        ],
+    )
+    config_service = AsyncMock()
+    config_service.get_config.return_value = config
+    repo = AsyncMock()
+    repo.find_between_dates.return_value = [training]
+    svc = ExerciseReportingService(training_repo=repo, config_service=config_service)
+
+    names = await svc.get_reportable_exercises(1, datetime(2026, 1, 1), datetime(2026, 5, 1))
+
+    assert names == ["pullup"]
+    repo.find_between_dates.assert_awaited_once_with(1, datetime(2026, 1, 1), datetime(2026, 5, 1))
 
 
 async def test_get_available_reports_returns_empty_for_unknown_exercise():

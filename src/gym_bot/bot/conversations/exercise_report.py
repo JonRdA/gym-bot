@@ -43,11 +43,12 @@ async def report_start(update: Update, context: CallbackContext):
     state.t0 = state.t1 - timedelta(days=days)
     state.days = days
 
-    config = await services.config.get_config(user_id)
-    names = sorted(config.get_all_exercise_names())
+    names = await services.exercise_reporting.get_reportable_exercises(
+        user_id, state.t0, state.t1
+    )
 
     if not names:
-        await update.message.reply_text("No exercises configured.")
+        await update.message.reply_text(f"Nothing logged in the last {days} days.")
         clear_report_state(context)
         return ConversationHandler.END
 

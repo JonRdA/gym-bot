@@ -78,6 +78,22 @@ class ExerciseReportingService:
         self._repo = training_repo
         self._config = config_service
 
+    async def get_reportable_exercises(
+        self, user_id: int, t0: datetime, t1: datetime
+    ) -> list[str]:
+        """Exercises logged in the period within a workout that still contains them."""
+        config = await self._config.get_config(user_id)
+        trainings = await self._repo.find_between_dates(user_id, t0, t1)
+        return sorted(
+            {
+                exercise.name
+                for training in trainings
+                for workout in training.workouts
+                for exercise in workout.exercises
+                if exercise.sets and exercise.name in config.workouts.get(workout.name, [])
+            }
+        )
+
     async def get_available_reports(
         self, user_id: int, exercise_name: str
     ) -> list[tuple[str, str]]:

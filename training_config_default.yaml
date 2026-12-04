@@ -26,9 +26,9 @@ exercises:
   jefferson_curl: { metrics: [reps, weight] }
 
   # --- handstand ---
-  chest2wall: { metrics: [time] }
-  crowpose: { metrics: [time] }
-  headstance: { metrics: [time] }
+  # chest2wall: { metrics: [time] }
+  # crowpose: { metrics: [time] }
+  # headstance: { metrics: [time] }
 
   # --- pancake ---
   knee2chest: { metrics: [reps] }
@@ -39,10 +39,10 @@ exercises:
 
   # --- home ---
   # rice_bucket:    { metrics: [time] }
-  squat2sissy:    { metrics: [reps, feet2floor] }
-  heel_elevation: { metrics: [reps] }
-  wrist_flexion: { metrics: [reps, weight] }
-  wrist_extension: { metrics: [reps, weight] }
+  # squat2sissy:    { metrics: [reps, feet2floor] }
+  # heel_elevation: { metrics: [reps] }
+  # wrist_flexion: { metrics: [reps, weight] }
+  # wrist_extension: { metrics: [reps, weight] }
 
   # --- cardio ---
   run:          { metrics: [time_min, distance, elevation] }
@@ -53,5 +53,5 @@ workouts:
   # handstand: [chest2wall, crowpose, headstance]
   core:      [knee2chest]
   pancake:   [pancake]
-  home:      [squat2sissy, heel_elevation]
+  # home:      [squat2sissy, heel_elevation]
   run:       [run]
